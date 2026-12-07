@@ -25,11 +25,20 @@ jobs:
 
       - name: Validate Linux Build
         run: |
-          go build -v -o /dev/null ./cmd/l4tc
-          go build -v -o /dev/null ./cmd/l4ts
+          mkdir -p dist/linux_amd64
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -v -o dist/linux_amd64/l4tc ./cmd/l4tc
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags "-s -w" -v -o dist/linux_amd64/l4ts ./cmd/l4ts
 
       - name: Validate Windows Build
         run: |
-          env GOOS=windows go build -v -o /dev/null ./cmd/l4tc
-          env GOOS=windows go build -v -o /dev/null ./cmd/l4ts
+          mkdir -p dist/windows_amd64
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w" -v -o dist/windows_amd64/l4tc.exe ./cmd/l4tc
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w" -v -o dist/windows_amd64/l4ts.exe ./cmd/l4ts
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: l4tunnel-debug
+          path: dist/
+          retention-days: 1
 
