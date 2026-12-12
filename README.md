@@ -41,7 +41,7 @@ Run:
 ./l4ts -c ./l4ts.ini
 ```
 
-### 2. Client (l4tc)
+### 2. Client (`l4tc` / `l4tc-gui`)
 
 `l4tc.ini`:
 ```ini
@@ -59,10 +59,12 @@ remote_port = 6000
 # health_check = true
 ```
 
-Run:
-```bash
-./l4tc -c ./l4tc.ini
-```
+- **Client (CLI)**:
+  ```bash
+  ./l4tc -c ./l4tc.ini
+  ```
+- **Windows System Tray (`l4tc-gui.exe`)**:
+  Place `l4tc-gui.exe` alongside `l4tc.ini` and double-click to run silently in the system tray. Right-click the tray icon to view configured proxies, start/stop the tunnel, or quit.
 
 ### 3. Docker Deployment
 
@@ -211,6 +213,9 @@ go build -o bin/l4tc cmd/l4tc/main.go
 
 # Build server
 go build -o bin/l4ts cmd/l4ts/main.go
+
+# Windows windowless system tray client
+GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -H=windowsgui" -o bin/l4tc-gui.exe ./cmd/l4tc-gui
 ```
 *(On Windows, you can output as `bin/l4tc.exe` and `bin/l4ts.exe`)*
 
@@ -219,6 +224,9 @@ go build -o bin/l4ts cmd/l4ts/main.go
 ```bash
 # Local build
 make
+
+# Build Windows system tray client
+make gui
 
 # Cross-compile and package for all platforms
 make release

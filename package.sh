@@ -57,6 +57,10 @@ build_target() {
     env "${build_env[@]}" go build -ldflags "${LDFLAGS}" -o "${stage_dir}/l4ts${ext}" ./cmd/l4ts
     env "${build_env[@]}" go build -ldflags "${LDFLAGS}" -o "${stage_dir}/l4tc${ext}" ./cmd/l4tc
 
+    if [[ "${os}" == "windows" ]]; then
+        env "${build_env[@]}" go build -ldflags "${LDFLAGS} -H=windowsgui" -o "${stage_dir}/l4tc-gui.exe" ./cmd/l4tc-gui
+    fi
+
     cp ./LICENSE ./NOTICE ./README.md ./README.zh.md ./conf/*.ini "${stage_dir}/"
 
     if [[ "${os}" == "linux" ]]; then
