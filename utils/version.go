@@ -15,7 +15,7 @@
 
 package utils
 
-var version string = "1.0.4"
+var version string = "1.0.5"
 
 // Version 返回当前服务版本号。
 // Version returns the current service version string.

@@ -23,6 +23,7 @@ jobs:
       - name: Verify Code Formatting & Vet
         run: |
           go vet ./...
+          GOOS=windows GOARCH=amd64 go vet ./...
 
       - name: Validate Linux Build
         run: |
@@ -34,6 +35,7 @@ jobs:
         run: |
           mkdir -p dist/windows_amd64
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w" -v -o dist/windows_amd64/l4tc.exe ./cmd/l4tc
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -H=windowsgui" -v -o dist/windows_amd64/l4tc-gui.exe ./cmd/l4tc-gui
           CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w" -v -o dist/windows_amd64/l4ts.exe ./cmd/l4ts
 
       - name: Upload Build Artifacts

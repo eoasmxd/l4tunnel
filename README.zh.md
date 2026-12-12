@@ -44,7 +44,7 @@ token = your_secure_token
 ./l4ts -c ./l4ts.ini
 ```
 
-### 2. 客户端配置与启动 (l4tc)
+### 2. 客户端配置与启动 (l4tc / l4tc-gui)
 
 编写 `l4tc.ini`：
 
@@ -68,10 +68,12 @@ remote_port = 8080
 health_check = true
 ```
 
-启动客户端：
-```bash
-./l4tc -c ./l4tc.ini
-```
+- **命令行启动（`l4tc`）**：
+  ```bash
+  ./l4tc -c ./l4tc.ini
+  ```
+- **Windows 系统托盘（`l4tc-gui.exe`）**：
+  将 `l4tc-gui.exe` 与 `l4tc.ini` 放在同一目录下双击运行（无控制台窗口后台驻留），右键托盘图标即可查看映射配置、启停服务或退出。
 
 ### 3. Docker 部署
 
@@ -220,6 +222,9 @@ go build -o bin/l4tc cmd/l4tc/main.go
 
 # 编译服务端
 go build -o bin/l4ts cmd/l4ts/main.go
+
+# Windows 无控制台窗口托盘客户端
+GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -H=windowsgui" -o bin/l4tc-gui.exe ./cmd/l4tc-gui
 ```
 *(Windows 环境下可指定为 `bin/l4tc.exe` 与 `bin/l4ts.exe`)*
 
@@ -228,6 +233,9 @@ go build -o bin/l4ts cmd/l4ts/main.go
 ```bash
 # 本地编译
 make
+
+# 编译 Windows 托盘客户端
+make gui
 
 # 全平台交叉编译与打包
 make release

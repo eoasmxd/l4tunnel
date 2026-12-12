@@ -51,6 +51,30 @@ func NewService(cfg config.ClientCommonConf, pxyCfgs map[string]*config.TcpProxy
 	}
 }
 
+func (svr *Service) Start() error {
+	if atomic.LoadUint32(&svr.exit) != 0 {
+		return fmt.Errorf("service is closed")
+	}
+	conn, err := svr.login()
+	if err != nil {
+		return err
+	}
+
+	ctl := NewControl(svr.ctx, svr.runId, conn, svr.cfg, svr.pxyCfgs)
+	svr.ctlMu.Lock()
+	if atomic.LoadUint32(&svr.exit) != 0 {
+		svr.ctlMu.Unlock()
+		conn.Close()
+		return fmt.Errorf("service is closed")
+	}
+	svr.ctl = ctl
+	ctl.Run()
+	svr.ctlMu.Unlock()
+
+	go svr.keepControllerWorking()
+	return nil
+}
+
 func (svr *Service) Run() error {
 	xl := utils.LogFromContextSafe(svr.ctx)
 
@@ -93,11 +117,21 @@ func (svr *Service) keepControllerWorking() {
 		}
 
 		for {
+			if atomic.LoadUint32(&svr.exit) != 0 {
+				return
+			}
 			xl.Info("try to reconnect to server...")
 			conn, err := svr.login()
 			if err != nil {
+				if atomic.LoadUint32(&svr.exit) != 0 {
+					return
+				}
 				xl.Warn("reconnect to server error: %v", err)
-				time.Sleep(delayTime)
+				select {
+				case <-svr.ctx.Done():
+					return
+				case <-time.After(delayTime):
+				}
 				delayTime = delayTime * 2
 				if delayTime > maxDelayTime {
 					delayTime = maxDelayTime
@@ -107,9 +141,14 @@ func (svr *Service) keepControllerWorking() {
 			delayTime = time.Second
 
 			ctl := NewControl(svr.ctx, svr.runId, conn, svr.cfg, svr.pxyCfgs)
-			ctl.Run()
 			svr.ctlMu.Lock()
+			if atomic.LoadUint32(&svr.exit) != 0 {
+				svr.ctlMu.Unlock()
+				conn.Close()
+				return
+			}
 			svr.ctl = ctl
+			ctl.Run()
 			svr.ctlMu.Unlock()
 			break
 		}
@@ -166,11 +205,12 @@ func (svr *Service) login() (conn net.Conn, err error) {
 
 func (svr *Service) Close() {
 	atomic.StoreUint32(&svr.exit, 1)
-	svr.ctlMu.RLock()
+	svr.cancel()
+	svr.ctlMu.Lock()
 	ctl := svr.ctl
-	svr.ctlMu.RUnlock()
+	svr.ctl = nil
+	svr.ctlMu.Unlock()
 	if ctl != nil {
 		ctl.Close()
 	}
-	svr.cancel()
 }
