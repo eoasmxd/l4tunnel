@@ -29,6 +29,7 @@ type TcpProxyConf struct {
 	LocalIp         string
 	LocalPort       int
 	RemotePort      int
+	RemoteSNIs      []string
 	HealthCheck     bool
 	HealthCheckAddr string
 }
@@ -37,9 +38,14 @@ func NewProxyConfFromMsg(pMsg *msg.NewProxy) (*TcpProxyConf, error) {
 	if pMsg.RemotePort <= 0 || pMsg.RemotePort > 65535 {
 		return nil, fmt.Errorf("invalid remote_port: %d", pMsg.RemotePort)
 	}
+	remoteSNIs, err := NormalizeSNIs(pMsg.RemoteSNIs)
+	if err != nil {
+		return nil, fmt.Errorf("invalid remote_sni: %v", err)
+	}
 	return &TcpProxyConf{
 		ProxyName:  pMsg.ProxyName,
 		RemotePort: pMsg.RemotePort,
+		RemoteSNIs: remoteSNIs,
 	}, nil
 }
 
@@ -72,6 +78,14 @@ func NewProxyConfFromIni(name string, section map[string]string) (*TcpProxyConf,
 		return nil, fmt.Errorf("Parse conf error: proxy [%s] remote_port not found", name)
 	}
 
+	if rawRemoteSNI, ok := section["remote_sni"]; ok {
+		remoteSNIs, err := ParseSNIList(rawRemoteSNI)
+		if err != nil {
+			return nil, fmt.Errorf("Parse conf error: proxy [%s] remote_sni error: %v", name, err)
+		}
+		cfg.RemoteSNIs = remoteSNIs
+	}
+
 	if tmpStr, ok := section["health_check"]; ok && tmpStr == "true" {
 		cfg.HealthCheck = true
 		cfg.HealthCheckAddr = fmt.Sprintf("%s:%d", cfg.LocalIp, cfg.LocalPort)
@@ -83,6 +97,7 @@ func NewProxyConfFromIni(name string, section map[string]string) (*TcpProxyConf,
 func (cfg *TcpProxyConf) MarshalToMsg(pMsg *msg.NewProxy) {
 	pMsg.ProxyName = cfg.ProxyName
 	pMsg.RemotePort = cfg.RemotePort
+	pMsg.RemoteSNIs = cfg.RemoteSNIs
 }
 
 func LoadAllConfFromIni(content string) (proxyConfs map[string]*TcpProxyConf, err error) {

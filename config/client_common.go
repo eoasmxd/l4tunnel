@@ -18,6 +18,7 @@ package config
 import (
 	"fmt"
 	"strconv"
+	"strings"
 )
 
 // ClientCommonConf 客户端全局配置。
@@ -25,10 +26,20 @@ import (
 type ClientCommonConf struct {
 	ServerAddr string
 	ServerPort int
+	ServerSNI  string
 	LogLevel   string
 	Token      string
 	PoolCount  int
 	TLSVerify  bool
+}
+
+// TLSServerName 返回建立控制与工作连接时使用的 TLS SNI 主机名。
+// TLSServerName returns the TLS SNI hostname used for control and work connections.
+func (cfg ClientCommonConf) TLSServerName() string {
+	if cfg.ServerSNI != "" {
+		return cfg.ServerSNI
+	}
+	return cfg.ServerAddr
 }
 
 func GetDefaultClientConf() ClientCommonConf {
@@ -63,6 +74,14 @@ func UnmarshalClientConfFromIni(content string) (cfg ClientCommonConf, err error
 			return ClientCommonConf{}, fmt.Errorf("parse conf error: invalid server_port")
 		}
 		cfg.ServerPort = v
+	}
+
+	if tmpStr, ok = conf.Get("common", "server_sni"); ok && strings.TrimSpace(tmpStr) != "" {
+		serverSNI, parseErr := NormalizeExactSNI(tmpStr)
+		if parseErr != nil {
+			return ClientCommonConf{}, fmt.Errorf("parse conf error: invalid server_sni: %v", parseErr)
+		}
+		cfg.ServerSNI = serverSNI
 	}
 
 	if tmpStr, ok = conf.Get("common", "log_level"); ok {

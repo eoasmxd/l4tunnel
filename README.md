@@ -4,22 +4,23 @@ English | [简体中文](README.zh.md)
 
 L4Tunnel is deeply customized and modernized from the classic `frp v0.29.1`, focusing strictly on the most essential and reliable **Layer-4 (TCP) reverse port tunneling**.
 
-Implemented purely using the Go standard library (zero third-party dependencies), L4Tunnel preserves and enhances core capabilities including raw TCP port forwarding, pre-warmed connection pooling, mandatory standard TLS encryption, HTTP handshake authentication with honeypot-style defense (404 on unauthenticated probing), automatic reconnection, and client-side health checks.
+Built purely with the Go standard library and zero third-party dependencies, L4Tunnel provides built-in TLS encryption, authentication, and port SNI multiplexing in a minimalist, auditable, and lightweight Layer-4 tunneling tool.
 
 ---
 
 ## Use Cases
 
-1. **HTTP/HTTPS Traffic**: Pure TCP port pass-through. Use Nginx or Caddy on the public server for domain routing and SSL termination.
-2. **SSH Bastion**: Forward internal SSH (port 22), accessible via native SSH `ProxyJump`.
-3. **Remote Desktop & Private Services**: Direct mapping for Windows RDP (3389), database ports, etc.
+1. **HTTPS/TLS Multi-Service Port Multiplexing & HTTP Forwarding**: Multiplex multiple internal HTTPS/TLS services and local sites on a single `l4ts` port via TLS SNI without Nginx; optionally pair with Nginx/Caddy when Layer-7 reverse proxying or centralized certificate management is needed.
+2. **SSH Bastion**: Forward internal SSH port 22, accessible via native SSH `ProxyJump`.
+3. **Remote Desktop & Private Services**: Direct mapping for Windows RDP, database ports, etc.
 
 ---
 
 ## Key Features
 
-- **Pure Layer-4 TCP**: Only supports TCP port forwarding without multi-protocol configuration.
-- **Standard TLS & Auth**: Mandatory standard TLS transport (supports custom cert/key or auto-generated in-memory certificate) with optional token password authentication.
+- **Pure Layer-4 TCP**: Focused on lightweight Layer-4 TCP forwarding without embedding a Layer-7 HTTP proxy engine, reducing parser attack surface and overhead.
+- **Port SNI Multiplexing & Static Forwarding**: Multiplex multiple services on the same port by TLS SNI, with optional static `[forward.*]` rules.
+- **Standard TLS & Auth**: Mandatory standard TLS transport supporting custom or auto-generated self-signed certificates, plus optional `token` authentication.
 - **Service Health Check**: Client-side Layer-4 TCP health checks with automatic recovery and deregistration.
 
 ---
@@ -28,12 +29,25 @@ Implemented purely using the Go standard library (zero third-party dependencies)
 
 ### 1. Server (l4ts)
 
-`l4ts.ini`:
+`l4ts.ini` (see [conf/l4ts.ini](conf/l4ts.ini) for all options):
 ```ini
 [common]
 bind_addr = 0.0.0.0
 bind_port = 3007
+# bind_sni = l4t.example.com        # Optional: control-plane SNI
 token = your_secure_token
+# log_level = info                  # Optional: default info
+# proxy_bind_addr = 0.0.0.0         # Optional: defaults to bind_addr
+# tls_cert_file = ./server.crt      # Optional: custom TLS cert; auto-generates self-signed if unset
+# tls_key_file = ./server.key
+
+# Optional: static external forwarding, multiple [forward.<name>] supported
+# [forward.web]
+# bind_addr = 0.0.0.0
+# bind_port = 443
+# bind_sni = www.example.com
+# target_addr = 127.0.0.1
+# target_port = 8443
 ```
 
 Run:
@@ -43,19 +57,28 @@ Run:
 
 ### 2. Client (`l4tc` / `l4tc-gui`)
 
-`l4tc.ini`:
+`l4tc.ini` (see [conf/l4tc.ini](conf/l4tc.ini) for all options):
 ```ini
 [common]
 server_addr = x.x.x.x
 server_port = 3007
+# server_sni = l4t.example.com      # Optional: TLS SNI, defaults to server_addr
 token = your_secure_token
+# log_level = info                  # Optional: default info
+# pool_count = 5                    # Optional: pool size, default 1
+# tls_verify = true                 # Optional: verify server cert, default false
 
 [ssh]
 local_ip = 127.0.0.1
 local_port = 22
 remote_port = 6000
 
-# Layer-4 TCP health check (optional, defaults: 10s interval, 3s timeout)
+# Optional: multiplex remote_port by SNI and enable health check
+# [web]
+# local_ip = 127.0.0.1
+# local_port = 8080
+# remote_port = 8080
+# remote_sni = app.example.com,*.app.example.com
 # health_check = true
 ```
 
@@ -95,84 +118,47 @@ docker run -d \
 
 ## Best Practices & Integration Guide
 
-### 1. Multiplex Public Port 443 via Nginx SNI (Tunnel & Web on Port 443)
+### 1. Built-in Port SNI Multiplexing
 
-Because L4Tunnel's control and data channels run on standard TLS, **`l4ts` can directly share public port 443 with your regular HTTPS websites using Nginx's Layer-4 `stream` module and SNI preread**. No extra ports need to be exposed:
+**Without Nginx**, a single public port `443` can serve the control channel, multiple internal HTTPS/TLS services, and local sites. Each port supports multiple hostnames and at most one non-SNI fallback, first-come, first-served.
 
-1. **Server `l4ts.ini`**: Listen on local loopback
+1. **Server `l4ts.ini`**: Listen on `443` with `bind_sni`, and optionally forward unmatched traffic to a local site
    ```ini
    [common]
-   bind_addr = 127.0.0.1
-   bind_port = 3007
+   bind_addr = 0.0.0.0
+   bind_port = 443
+   bind_sni = l4t.example.com
    token = your_secure_token
+
+   # Optional: fallback to a local web server
+   [forward.web]
+   target_addr = 127.0.0.1
+   target_port = 8443
    ```
-2. **Public Nginx Configuration (`stream` block in `nginx.conf`)**:
-   ```nginx
-   stream {
-       map $ssl_preread_server_name $backend_name {
-           # Dedicated domain for tunneling -> route to l4ts
-           tunnel.yourdomain.com    l4ts_backend;
-           # All other domains -> route to local Nginx Layer-7 HTTPS
-           default                  web_backend;
-       }
+   When `bind_sni` is omitted, the control plane acts as the fallback; clients can still register `remote_sni` proxies on `443`.
 
-       upstream l4ts_backend {
-           server 127.0.0.1:3007;
-       }
-
-       upstream web_backend {
-           server 127.0.0.1:8443; # Local Nginx http server
-       }
-
-       server {
-           listen 443;
-           ssl_preread on; # Inspect SNI without terminating TLS
-           proxy_pass $backend_name;
-       }
-   }
-   ```
-3. **Client `l4tc.ini`**: Connect directly via public port 443
+2. **Client `l4tc.ini`**: Connect to `443` and multiplex via `remote_port = 443` + `remote_sni`
    ```ini
    [common]
-   server_addr = tunnel.yourdomain.com
+   server_addr = l4t.example.com
    server_port = 443
+   # server_sni = l4t.example.com   # Optional when connecting by IP or an unregistered hostname
    token = your_secure_token
+
+   [nas]
+   local_ip = 192.168.1.10
+   local_port = 5001
+   remote_port = 443
+   remote_sni = nas.example.com
+
+   [ha]
+   local_ip = 192.168.1.20
+   local_port = 8123
+   remote_port = 443
+   remote_sni = ha.example.com,*.home.example.com
    ```
 
-### 2. Host Internal Web Services Behind Nginx (Multi-Domain & SSL Management)
-
-No complex Layer-7 HTTP engine is needed inside L4Tunnel. The recommended approach is **mapping internal web services to the server's local loopback (`127.0.0.1`), managed centrally by Nginx**:
-
-1. **Client `l4tc.ini`**: Map web service to a local loopback port on the server
-   ```ini
-   [my-web]
-   local_ip = 127.0.0.1
-   local_port = 8080
-   remote_port = 18080
-   ```
-2. **Public Nginx Configuration**: Layer-7 `server` listens on internal port (routed from SNI)
-   ```nginx
-   server {
-       listen 80;
-       # Listen on 127.0.0.1:8443 when paired with SNI preread above; or 443 ssl if standalone
-       listen 127.0.0.1:8443 ssl http2;
-       server_name app.yourdomain.com;
-
-       ssl_certificate /path/to/fullchain.pem;
-       ssl_certificate_key /path/to/privkey.pem;
-
-       location / {
-           proxy_pass http://127.0.0.1:18080;
-           proxy_set_header Host $host;
-           proxy_set_header X-Real-IP $remote_addr;
-           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-           proxy_set_header X-Forwarded-Proto $scheme;
-       }
-   }
-   ```
-   *Advantage: Only public port 80/443 needs to be open. Multiple internal web services share port 443 via hostnames, while certificate auto-renewal and access logs are handled centrally by Nginx.*
-
-### 3. SSH Bastion Host (Transparent Access to Internal Subnets)
+### 2. SSH Bastion Host
 
 Only one internal machine needs to expose port 22 via `l4tc` to act as a **bastion host**:
 
@@ -199,6 +185,11 @@ Only one internal machine needs to expose port 22 via `l4tc` to act as a **basti
 3. **Usage**:
    Simply run `ssh root@192.168.1.100`. SSH will automatically and transparently jump through port 6000 without requiring L4Tunnel on every internal server.
 
+### 3. Using with Nginx (Optional)
+
+- **Share an existing Nginx-managed port 443**: Set `bind_addr = 127.0.0.1` and `bind_port = 3007` in `l4ts.ini`, enable `ssl_preread` in Nginx `stream` to forward your tunnel hostname to `127.0.0.1:3007`, and point clients to public `443`.
+- **Reverse-proxy internal web services**: Map internal web services to server ports and let Nginx reverse-proxy them with centralized TLS management; set `proxy_bind_addr = 127.0.0.1` only if all proxies are meant for local Nginx access, otherwise keep those ports closed in the firewall.
+
 ---
 
 ## Build
@@ -209,13 +200,13 @@ Pure Go standard library implementation with zero third-party dependencies. You 
 
 ```bash
 # Build client
-go build -o bin/l4tc cmd/l4tc/main.go
+go build -ldflags "-s -w" -o bin/l4tc ./cmd/l4tc
 
 # Build server
-go build -o bin/l4ts cmd/l4ts/main.go
+go build -ldflags "-s -w" -o bin/l4ts ./cmd/l4ts
 
 # Windows windowless system tray client
-GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -H=windowsgui" -o bin/l4tc-gui.exe ./cmd/l4tc-gui
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -H=windowsgui" -o bin/l4tc-gui.exe ./cmd/l4tc-gui
 ```
 *(On Windows, you can output as `bin/l4tc.exe` and `bin/l4ts.exe`)*
 

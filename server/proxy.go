@@ -28,11 +28,11 @@ import (
 
 type GetWorkConnFn func() (net.Conn, error)
 
-// TcpProxy 负责服务端单个 TCP 映射端口的监听与转发。
-// TcpProxy listens on and forwards traffic for a single server-side TCP mapped port.
+// TcpProxy 负责服务端单个 TCP 代理的端口/SNI 路由注册与转发。
+// TcpProxy registers port/SNI routing and forwards traffic for a single server-side TCP proxy.
 type TcpProxy struct {
 	name          string
-	listener      net.Listener
+	muxManager    *PortMuxManager
 	poolCount     int
 	getWorkConnFn GetWorkConnFn
 	serverCfg     config.ServerCommonConf
@@ -43,11 +43,12 @@ type TcpProxy struct {
 }
 
 func NewTcpProxy(ctx context.Context, poolCount int, getWorkConnFn GetWorkConnFn,
-	cfg *config.TcpProxyConf, serverCfg config.ServerCommonConf) *TcpProxy {
+	muxManager *PortMuxManager, cfg *config.TcpProxyConf, serverCfg config.ServerCommonConf) *TcpProxy {
 
 	xl := utils.LogFromContextSafe(ctx).Spawn().AppendPrefix(cfg.ProxyName)
 	return &TcpProxy{
 		name:          cfg.ProxyName,
+		muxManager:    muxManager,
 		poolCount:     poolCount,
 		getWorkConnFn: getWorkConnFn,
 		serverCfg:     serverCfg,
@@ -62,33 +63,39 @@ func (pxy *TcpProxy) GetName() string {
 }
 
 func (pxy *TcpProxy) Run() error {
-	listener, err := net.Listen("tcp", fmt.Sprintf("%s:%d", pxy.serverCfg.ProxyBindAddr, pxy.cfg.RemotePort))
+	_, err := pxy.muxManager.Register(
+		pxy.serverCfg.ProxyBindAddr,
+		pxy.cfg.RemotePort,
+		"proxy:"+pxy.name,
+		pxy.cfg.RemoteSNIs,
+		false,
+		pxy.handleUserConn,
+	)
 	if err != nil {
 		return err
 	}
-	pxy.listener = listener
-	pxy.xl.Info("tcp proxy listen port [%d]", pxy.cfg.RemotePort)
-
-	go func() {
-		for {
-			c, err := listener.Accept()
-			if err != nil {
-				pxy.xl.Info("listener is closed")
-				return
-			}
-			pxy.xl.Debug("get a user connection [%s]", c.RemoteAddr().String())
-			go pxy.handleUserTcpConnection(c)
-		}
-	}()
-
+	if len(pxy.cfg.RemoteSNIs) > 0 {
+		pxy.xl.Info("tcp proxy listen port [%d] sni %v", pxy.cfg.RemotePort, pxy.cfg.RemoteSNIs)
+	} else {
+		pxy.xl.Info("tcp proxy listen port [%d]", pxy.cfg.RemotePort)
+	}
 	return nil
+}
+
+func (pxy *TcpProxy) handleUserConn(rawConn net.Conn, peekedBytes []byte) {
+	userConn := utils.NewPrefixedConn(rawConn, peekedBytes)
+	pxy.xl.Debug("get a user connection [%s]", userConn.RemoteAddr().String())
+	pxy.handleUserTcpConnection(userConn)
 }
 
 func (pxy *TcpProxy) Close() {
 	pxy.xl.Info("proxy closing")
-	if pxy.listener != nil {
-		pxy.listener.Close()
-	}
+	pxy.muxManager.Unregister(
+		pxy.serverCfg.ProxyBindAddr,
+		pxy.cfg.RemotePort,
+		"proxy:"+pxy.name,
+		pxy.cfg.RemoteSNIs,
+	)
 }
 
 func (pxy *TcpProxy) getWorkConnFromPool() (workConn net.Conn, err error) {

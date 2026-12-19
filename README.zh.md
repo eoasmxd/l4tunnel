@@ -4,23 +4,24 @@
 
 本项目基于经典的 `frp v0.29.1` 进行深度裁剪与现代化改造，专注于最核心、最可靠的**纯四层（Layer 4）TCP 端口反向隧道**。
 
-项目仅依赖 Go 标准库（零第三方依赖），保留并强化了四层 TCP 端口转发、预建连接池、标准 TLS 传输加密、HTTP 握手认证与伪装防御、断线重连以及本地服务健康检查机制，致力于提供一个极简、易审查、安全轻量的四层穿透工具。
+项目零第三方依赖、纯 Go 标准库实现，内置标准 TLS 加密、认证防御与端口 SNI 复用等能力，致力于打造一个极简、易审查、安全轻量的四层穿透工具。
 
 ---
 
 ## 适用场景
 
-1. **HTTP/HTTPS 穿透**：通过纯 TCP 端口一对一穿透，公网服务器外层统一挂载 Nginx/Caddy 等专业反代网关完成域名解析与证书管理。
+1. **HTTPS/TLS 多服务单端口复用与 HTTP 穿透**：可直接在 `l4ts` 同一端口上按 TLS SNI 复用多个内网 HTTPS/TLS 服务及本机站点，无需前置 Nginx；需要七层反代或统一证书管理时，也可按需搭配 Nginx/Caddy 使用。
 2. **SSH 运维穿透**：映射跳板机 22 端口，外部可通过原生 SSH `ProxyJump` 命令无缝穿透访问内网网段。
-3. **远程桌面与私有服务**：Windows RDP（3389）、MySQL、Redis 等原生 TCP 服务的单端口反向映射。
+3. **远程桌面与私有服务**：Windows RDP、MySQL、Redis 等原生 TCP 服务的单端口反向映射。
 
 ---
 
-## 核心保留特性
+## 核心特性
 
-- **纯四层 TCP 隧道**：仅支持四层 TCP 端口映射，不提供多协议选择，彻底杜绝应用层解析漏洞与性能开销。
-- **标准 TLS 传输与密码校验**：全链路强制使用标准 TLS 加密（支持自定义证书或在内存中自动生成自签证书），并支持 `token` 接入密码校验。
-- **服务健康检查（Health Check）**：支持在客户端侧对本地真实服务进行四层 TCP 连通性周期探测，服务异常时自动向服务端摘除，恢复后自动重新注册。
+- **纯四层 TCP 隧道**：聚焦轻量四层 TCP 转发，不引入七层 HTTP 代理引擎，减少解析漏洞与额外性能开销。
+- **端口 SNI 复用与静态转发**：支持在同一端口按 TLS SNI 复用多个服务，并支持通过 `[forward.*]` 配置静态外部转发。
+- **标准 TLS 传输与密码校验**：全链路强制使用标准 TLS 加密，支持自定义或自动生成自签证书，以及 `token` 接入密码校验。
+- **服务健康检查**：支持在客户端侧对本地真实服务进行四层 TCP 连通性周期探测，服务异常时自动向服务端摘除，恢复后自动重新注册。
 
 ---
 
@@ -28,15 +29,26 @@
 
 ### 1. 服务端配置与启动 (l4ts)
 
-编写 `l4ts.ini`：
+编写 `l4ts.ini`（完整选项见 [conf/l4ts.ini](conf/l4ts.ini)）：
 
 ```ini
 [common]
 bind_addr = 0.0.0.0
 bind_port = 3007
-
-# 认证凭据
+# bind_sni = l4t.example.com        # 可选：控制面 SNI
 token = your_secure_token
+# log_level = info                  # 可选：默认 info
+# proxy_bind_addr = 0.0.0.0         # 可选：默认同 bind_addr
+# tls_cert_file = ./server.crt      # 可选：自定义 TLS 证书，未配则自动生成自签证书
+# tls_key_file = ./server.key
+
+# 可选：静态外部转发，支持多个 [forward.<名称>]
+# [forward.web]
+# bind_addr = 0.0.0.0
+# bind_port = 443
+# bind_sni = www.example.com
+# target_addr = 127.0.0.1
+# target_port = 8443
 ```
 
 启动服务端：
@@ -46,13 +58,17 @@ token = your_secure_token
 
 ### 2. 客户端配置与启动 (l4tc / l4tc-gui)
 
-编写 `l4tc.ini`：
+编写 `l4tc.ini`（完整选项见 [conf/l4tc.ini](conf/l4tc.ini)）：
 
 ```ini
 [common]
 server_addr = x.x.x.x
 server_port = 3007
+# server_sni = l4t.example.com      # 可选：TLS 握手 SNI，留空跟随 server_addr
 token = your_secure_token
+# log_level = info                  # 可选：默认 info
+# pool_count = 5                    # 可选：预建连接池数量，默认 1
+# tls_verify = true                 # 可选：校验证书，默认 false
 
 # 示例：映射本地 SSH 22 端口至公网 6000 端口
 [ssh]
@@ -65,6 +81,7 @@ remote_port = 6000
 local_ip = 127.0.0.1
 local_port = 8080
 remote_port = 8080
+# remote_sni = app.example.com,*.app.example.com
 health_check = true
 ```
 
@@ -73,7 +90,7 @@ health_check = true
   ./l4tc -c ./l4tc.ini
   ```
 - **Windows 系统托盘（`l4tc-gui.exe`）**：
-  将 `l4tc-gui.exe` 与 `l4tc.ini` 放在同一目录下双击运行（无控制台窗口后台驻留），右键托盘图标即可查看映射配置、启停服务或退出。
+  将 `l4tc-gui.exe` 与 `l4tc.ini` 放在同一目录下双击即可后台运行，右键托盘图标可查看映射配置、启停服务或退出。
 
 ### 3. Docker 部署
 
@@ -104,86 +121,49 @@ docker run -d \
 
 ## 最佳实践与集成指南
 
-### 1. 基于 Nginx SNI 复用公网 443 端口（服务端口与网站合二为一）
+### 1. 内置端口 SNI 复用
 
-因为 `l4tunnel` 控制与传输链路全量运行在标准 TLS 之上，因此 **`l4ts` 服务端口本身也可以通过 Nginx 四层 `stream` 模块的 SNI 分流，直接与常规 HTTPS 网站复用公网 443 端口**。公网无需单独额外放行控制端口：
+**无需额外安装 Nginx**，直接在公网 `443` 端口上即可同时承载控制通道、多个内网 HTTPS/TLS 服务与本机站点。同一端口支持多个域名与至多一个无 SNI 兜底，先到先得。
 
-1. **服务端 `l4ts.ini`**：监听本地回环地址
+1. **服务端 `l4ts.ini`**：监听 `443` 并指定 `bind_sni`，可选用 `[forward.*]` 将未匹配流量转给本机站点
    ```ini
    [common]
-   bind_addr = 127.0.0.1
-   bind_port = 3007
+   bind_addr = 0.0.0.0
+   bind_port = 443
+   bind_sni = l4t.example.com
    token = your_secure_token
+
+   # 可选：兜底转给本机 Web 服务
+   [forward.web]
+   target_addr = 127.0.0.1
+   target_port = 8443
    ```
-2. **公网 Nginx 配置（`nginx.conf` 顶层 `stream` 块）**：
-   ```nginx
-   stream {
-       map $ssl_preread_server_name $backend_name {
-           # 穿透服务专用域名，透传给 l4ts 服务端
-           tunnel.yourdomain.com    l4ts_backend;
-           # 其它所有域名，分流给本地 Nginx 的七层 HTTPS 模块处理
-           default                  web_backend;
-       }
+   留空 `bind_sni` 时控制面作为兜底，仍不影响客户端向 `443` 注册 `remote_sni`。
 
-       upstream l4ts_backend {
-           server 127.0.0.1:3007;
-       }
-
-       upstream web_backend {
-           server 127.0.0.1:8443; # 本地 Nginx http server 监听该端口
-       }
-
-       server {
-           listen 443;
-           ssl_preread on; # 启用 SNI 预读，无须解密 TLS 即可透明路由
-           proxy_pass $backend_name;
-       }
-   }
-   ```
-3. **客户端 `l4tc.ini`**：直接连接公网 443 端口
+2. **客户端 `l4tc.ini`**：连接 `443`，通过 `remote_port = 443` + `remote_sni` 复用端口
    ```ini
    [common]
-   server_addr = tunnel.yourdomain.com
+   server_addr = l4t.example.com
    server_port = 443
+   # server_sni = l4t.example.com   # 通过 IP 或未注册域名连接时可显式指定
    token = your_secure_token
+
+   [nas]
+   local_ip = 192.168.1.10
+   local_port = 5001
+   remote_port = 443
+   remote_sni = nas.example.com
+
+   [ha]
+   local_ip = 192.168.1.20
+   local_port = 8123
+   remote_port = 443
+   remote_sni = ha.example.com,*.home.example.com
    ```
 
-### 2. 内网 Web 穿透由 Nginx 反代托管（多站点/SSL 统一管理）
+### 2. 结合 SSH 作为跳板机
 
-无需在穿透工具中内置复杂的七层 HTTP 引擎。推荐模式是**将内网 Web 服务映射到公网服务器本地回环地址（`127.0.0.1`），再由公网 Nginx 统一对外托管**：
-
-1. **客户端 `l4tc.ini`**：将内网 Web 服务映射到服务端回环端口
-   ```ini
-   [my-web]
-   local_ip = 127.0.0.1
-   local_port = 8080
-   remote_port = 18080
-   ```
-2. **公网 Nginx 配置**：七层 `server` 块监听内部端口（由上述 SNI 分流转入）并转发至本地映射端口
-   ```nginx
-   server {
-       listen 80;
-       # 若配合上述第 1 点的 SNI 分流，此处监听本地 8443；独立部署时则可直接监听 443 ssl
-       listen 127.0.0.1:8443 ssl http2;
-       server_name app.yourdomain.com;
-
-       ssl_certificate /path/to/fullchain.pem;
-       ssl_certificate_key /path/to/privkey.pem;
-
-       location / {
-           proxy_pass http://127.0.0.1:18080;
-           proxy_set_header Host $host;
-           proxy_set_header X-Real-IP $remote_addr;
-           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-           proxy_set_header X-Forwarded-Proto $scheme;
-       }
-   }
-   ```
-   *优势：公网只开放统一的 80/443，多个内网 Web 站点通过域名自然复用端口，且证书续期和访问日志由 Nginx 专业处理。*
-
-### 3. 结合 SSH 作为跳板机（直通内网全网段）
-
-只需在内网一台机器上运行 `l4tc` 映射其 22 端口，外部即可通过该机器作为**跳板机（Bastion Host）**直连内网所有服务器：
+只需在内网一台机器上运行 `l4tc` 映射其 22 端口，外部即可通过该机器作为**跳板机**直连内网所有服务器：
 
 1. **客户端 `l4tc.ini`**：映射跳板机 SSH 端口
    ```ini
@@ -208,6 +188,11 @@ docker run -d \
 3. **使用体验**：
    终端直接执行 `ssh root@192.168.1.100`，SSH 会自动通过公网 6000 端口完成透明跳板转发，内网其他数十台服务器无需逐一配置穿透客户端。
 
+### 3. 配合 Nginx 使用（可选）
+
+- **复用已有 Nginx 的 443 端口**：`l4ts` 设为 `bind_addr = 127.0.0.1`、`bind_port = 3007`；Nginx `stream` 开启 `ssl_preread`，按域名透传至 `127.0.0.1:3007`；客户端连公网 `443` 即可。
+- **反代托管内网 Web 服务**：客户端将内网 Web 映射到服务端端口，再由 Nginx 反向代理并统一管理证书；若所有代理均仅限本机 Nginx 访问，可将 `proxy_bind_addr` 设为 `127.0.0.1`，否则通过防火墙不对外放行该映射端口即可。
+
 ---
 
 ## 构建与编译
@@ -218,13 +203,13 @@ docker run -d \
 
 ```bash
 # 编译客户端
-go build -o bin/l4tc cmd/l4tc/main.go
+go build -ldflags "-s -w" -o bin/l4tc ./cmd/l4tc
 
 # 编译服务端
-go build -o bin/l4ts cmd/l4ts/main.go
+go build -ldflags "-s -w" -o bin/l4ts ./cmd/l4ts
 
 # Windows 无控制台窗口托盘客户端
-GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -H=windowsgui" -o bin/l4tc-gui.exe ./cmd/l4tc-gui
+CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -H=windowsgui" -o bin/l4tc-gui.exe ./cmd/l4tc-gui
 ```
 *(Windows 环境下可指定为 `bin/l4tc.exe` 与 `bin/l4ts.exe`)*
 

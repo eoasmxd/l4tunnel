@@ -41,6 +41,7 @@ type Message interface{}
 type NewProxy struct {
 	ProxyName  string
 	RemotePort int
+	RemoteSNIs []string `json:"RemoteSNIs,omitempty"`
 }
 
 type NewProxyResp struct {
