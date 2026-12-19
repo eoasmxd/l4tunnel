@@ -78,6 +78,7 @@ func (cm *ControlManager) GetById(runId string) (ctl *Control, ok bool) {
 
 type Control struct {
 	pxyManager   *ProxyManager
+	muxManager   *PortMuxManager
 	conn         net.Conn
 	sendCh       chan msg.Message
 	readCh       chan msg.Message
@@ -97,7 +98,7 @@ type Control struct {
 	ctx context.Context
 }
 
-func NewControl(ctx context.Context, pxyManager *ProxyManager,
+func NewControl(ctx context.Context, pxyManager *ProxyManager, muxManager *PortMuxManager,
 	ctlConn net.Conn, runId string, poolCount int,
 	serverCfg config.ServerCommonConf) *Control {
 
@@ -108,6 +109,7 @@ func NewControl(ctx context.Context, pxyManager *ProxyManager,
 	}
 	return &Control{
 		pxyManager:   pxyManager,
+		muxManager:   muxManager,
 		conn:         ctlConn,
 		sendCh:       make(chan msg.Message, 10),
 		readCh:       make(chan msg.Message, 10),
@@ -358,14 +360,13 @@ func (ctl *Control) RegisterProxy(pxyMsg *msg.NewProxy) error {
 		return err
 	}
 
-	pxy := NewTcpProxy(ctl.ctx, ctl.poolCount, ctl.GetWorkConn, pxyConf, ctl.serverCfg)
-	if err = pxy.Run(); err != nil {
+	pxy := NewTcpProxy(ctl.ctx, ctl.poolCount, ctl.GetWorkConn, ctl.muxManager, pxyConf, ctl.serverCfg)
+	if err = ctl.pxyManager.Add(pxyMsg.ProxyName, pxy); err != nil {
 		return err
 	}
 
-	err = ctl.pxyManager.Add(pxyMsg.ProxyName, pxy)
-	if err != nil {
-		pxy.Close()
+	if err = pxy.Run(); err != nil {
+		ctl.pxyManager.Del(pxyMsg.ProxyName)
 		return err
 	}
 

@@ -33,7 +33,8 @@ import (
 const connReadTimeout = 10 * time.Second
 
 type Service struct {
-	listener   net.Listener
+	muxManager *PortMuxManager
+	bindMux    *PortMux
 	ctlManager *ControlManager
 	pxyManager *ProxyManager
 	tlsConfig  *tls.Config
@@ -46,83 +47,132 @@ func NewService(cfg config.ServerCommonConf) (*Service, error) {
 		return nil, fmt.Errorf("create server tls config error: %v", err)
 	}
 
-	ln, err := net.Listen("tcp", fmt.Sprintf("%s:%d", cfg.BindAddr, cfg.BindPort))
-	if err != nil {
-		return nil, fmt.Errorf("create server listener error: %v", err)
-	}
-
+	muxManager := NewPortMuxManager()
 	svr := &Service{
+		muxManager: muxManager,
 		ctlManager: NewControlManager(),
 		pxyManager: NewProxyManager(),
 		tlsConfig:  tlsConfig,
-		listener:   tls.NewListener(ln, tlsConfig),
 		cfg:        cfg,
 	}
-	utils.Info("l4ts tcp listen on %s:%d", cfg.BindAddr, cfg.BindPort)
+
+	bindMux, err := muxManager.Register(
+		cfg.BindAddr,
+		cfg.BindPort,
+		"l4ts:control",
+		cfg.BindSNIs,
+		true,
+		svr.handleControlConn,
+	)
+	if err != nil {
+		muxManager.CloseAll()
+		return nil, fmt.Errorf("create server listener error: %v", err)
+	}
+	svr.bindMux = bindMux
+
+	for _, forwardCfg := range cfg.StaticForwards {
+		_, regErr := muxManager.Register(
+			forwardCfg.BindAddr,
+			forwardCfg.BindPort,
+			"forward:"+forwardCfg.Name,
+			forwardCfg.BindSNIs,
+			true,
+			svr.newStaticForwardHandler(forwardCfg),
+		)
+		if regErr != nil {
+			muxManager.CloseAll()
+			return nil, fmt.Errorf("register static forward [%s] error: %v", forwardCfg.Name, regErr)
+		}
+		targetAddr := net.JoinHostPort(forwardCfg.TargetAddr, strconv.Itoa(forwardCfg.TargetPort))
+		if len(forwardCfg.BindSNIs) > 0 {
+			utils.Info("static forward [%s] listen on %s:%d sni %v -> %s",
+				forwardCfg.Name, forwardCfg.BindAddr, forwardCfg.BindPort, forwardCfg.BindSNIs, targetAddr)
+		} else {
+			utils.Info("static forward [%s] listen on %s:%d (default) -> %s",
+				forwardCfg.Name, forwardCfg.BindAddr, forwardCfg.BindPort, targetAddr)
+		}
+	}
+
+	if len(cfg.BindSNIs) > 0 {
+		utils.Info("l4ts tcp listen on %s:%d sni %v", cfg.BindAddr, cfg.BindPort, cfg.BindSNIs)
+	} else {
+		utils.Info("l4ts tcp listen on %s:%d", cfg.BindAddr, cfg.BindPort)
+	}
 	return svr, nil
 }
 
 func (svr *Service) Run() {
-	svr.HandleListener(svr.listener)
+	svr.bindMux.WaitClosed()
 }
 
-func (svr *Service) HandleListener(l net.Listener) {
-	for {
-		c, err := l.Accept()
+func (svr *Service) newStaticForwardHandler(forwardCfg config.StaticForwardConf) ConnHandler {
+	targetAddr := net.JoinHostPort(forwardCfg.TargetAddr, strconv.Itoa(forwardCfg.TargetPort))
+	return func(rawConn net.Conn, peekedBytes []byte) {
+		targetConn, err := utils.ConnectServer(targetAddr)
 		if err != nil {
-			utils.Warn("Listener for incoming connections from client closed")
+			utils.Warn("static forward [%s] connect target [%s] error: %v", forwardCfg.Name, targetAddr, err)
+			_ = rawConn.Close()
 			return
 		}
+		utils.JoinWithPrefix(targetConn, rawConn, peekedBytes)
+	}
+}
 
-		go func(conn net.Conn) {
-			conn.SetReadDeadline(time.Now().Add(connReadTimeout))
-			req, err := http.ReadRequest(bufio.NewReader(conn))
-			if err != nil {
-				utils.WriteHttp404(conn)
-				conn.Close()
+func (svr *Service) handleControlConn(rawConn net.Conn, peekedBytes []byte) {
+	prefixedConn := utils.NewPrefixedConn(rawConn, peekedBytes)
+	tlsConn := tls.Server(prefixedConn, svr.tlsConfig)
+	_ = tlsConn.SetDeadline(time.Now().Add(connReadTimeout))
+	if err := tlsConn.Handshake(); err != nil {
+		_ = tlsConn.Close()
+		return
+	}
+	_ = tlsConn.SetWriteDeadline(time.Time{})
+
+	req, err := http.ReadRequest(bufio.NewReader(tlsConn))
+	if err != nil {
+		utils.WriteHttp404(tlsConn)
+		_ = tlsConn.Close()
+		return
+	}
+
+	timestampStr := req.Header.Get("X-L4T-Timestamp")
+	ts, _ := strconv.ParseInt(timestampStr, 10, 64)
+	authKey := req.Header.Get("X-L4T-Auth")
+	if authKey == "" || utils.GetAuthKey(svr.cfg.Token, ts) != authKey {
+		utils.WriteHttp404(tlsConn)
+		_ = tlsConn.Close()
+		return
+	}
+
+	connType := req.Header.Get("X-L4T-Type")
+	runId := req.Header.Get("X-L4T-Run-Id")
+
+	if connType == "login" {
+		if runId == "" {
+			var idErr error
+			runId, idErr = utils.RandId()
+			if idErr != nil {
+				_ = tlsConn.Close()
 				return
 			}
+		}
+		upgradeResp := fmt.Sprintf("HTTP/1.1 200 OK\r\nConnection: Upgrade\r\nX-L4T-Run-Id: %s\r\nX-L4T-Version: %s\r\n\r\n", runId, utils.Version())
+		if _, err := io.WriteString(tlsConn, upgradeResp); err != nil {
+			_ = tlsConn.Close()
+			return
+		}
+		_ = tlsConn.SetDeadline(time.Time{})
 
-			timestampStr := req.Header.Get("X-L4T-Timestamp")
-			ts, _ := strconv.ParseInt(timestampStr, 10, 64)
-			authKey := req.Header.Get("X-L4T-Auth")
-			if authKey == "" || utils.GetAuthKey(svr.cfg.Token, ts) != authKey {
-				utils.WriteHttp404(conn)
-				conn.Close()
-				return
-			}
-
-			connType := req.Header.Get("X-L4T-Type")
-			runId := req.Header.Get("X-L4T-Run-Id")
-
-			if connType == "login" {
-				if runId == "" {
-					var err error
-					runId, err = utils.RandId()
-					if err != nil {
-						conn.Close()
-						return
-					}
-				}
-				upgradeResp := fmt.Sprintf("HTTP/1.1 200 OK\r\nConnection: Upgrade\r\nX-L4T-Run-Id: %s\r\nX-L4T-Version: %s\r\n\r\n", runId, utils.Version())
-				if _, err := io.WriteString(conn, upgradeResp); err != nil {
-					conn.Close()
-					return
-				}
-				conn.SetReadDeadline(time.Time{})
-
-				poolCount, _ := strconv.Atoi(req.Header.Get("X-L4T-Pool-Count"))
-				version := req.Header.Get("X-L4T-Version")
-				if err := svr.RegisterControl(conn, runId, version, poolCount); err != nil {
-					conn.Close()
-				}
-			} else if connType == "work" {
-				svr.RegisterWorkConn(conn, runId)
-			} else {
-				utils.WriteHttp404(conn)
-				conn.Close()
-			}
-		}(c)
+		poolCount, _ := strconv.Atoi(req.Header.Get("X-L4T-Pool-Count"))
+		version := req.Header.Get("X-L4T-Version")
+		if err := svr.RegisterControl(tlsConn, runId, version, poolCount); err != nil {
+			_ = tlsConn.Close()
+		}
+	} else if connType == "work" {
+		svr.RegisterWorkConn(tlsConn, runId)
+	} else {
+		utils.WriteHttp404(tlsConn)
+		_ = tlsConn.Close()
 	}
 }
 
@@ -131,7 +181,7 @@ func (svr *Service) RegisterControl(ctlConn net.Conn, runId string, version stri
 	ctx := utils.NewLogContext(context.Background(), xl)
 	xl.Info("client login info: ip [%s] version [%s]", ctlConn.RemoteAddr().String(), version)
 
-	ctl := NewControl(ctx, svr.pxyManager, ctlConn, runId, poolCount, svr.cfg)
+	ctl := NewControl(ctx, svr.pxyManager, svr.muxManager, ctlConn, runId, poolCount, svr.cfg)
 
 	if oldCtl := svr.ctlManager.Add(runId, ctl); oldCtl != nil {
 		oldCtl.WaitClosed()

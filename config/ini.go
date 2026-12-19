@@ -87,6 +87,9 @@ func ParseIni(content string) (iniSections, error) {
 }
 
 func stripInlineComment(s string) string {
+	if strings.HasPrefix(s, "#") || strings.HasPrefix(s, ";") {
+		return ""
+	}
 	for i := 0; i < len(s); i++ {
 		if (s[i] == '#' || s[i] == ';') && i > 0 && (s[i-1] == ' ' || s[i-1] == '\t') {
 			return strings.TrimSpace(s[:i])
