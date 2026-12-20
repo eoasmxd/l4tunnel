@@ -1,8 +1,8 @@
-# L4Tunnel (Pure Layer-4 TCP Reverse Proxy)
+# L4Tunnel
 
 English | [简体中文](README.zh.md)
 
-L4Tunnel is deeply customized and modernized from the classic `frp v0.29.1`, focusing strictly on the most essential and reliable **Layer-4 (TCP) reverse port tunneling**.
+L4Tunnel is deeply customized and modernized from the classic `frp v0.29.1`, focusing strictly on the most essential and reliable **pure Layer-4 TCP reverse port tunneling**.
 
 Built purely with the Go standard library and zero third-party dependencies, L4Tunnel provides built-in TLS encryption, authentication, and port SNI multiplexing in a minimalist, auditable, and lightweight Layer-4 tunneling tool.
 
@@ -10,16 +10,16 @@ Built purely with the Go standard library and zero third-party dependencies, L4T
 
 ## Use Cases
 
-1. **HTTPS/TLS Multi-Service Port Multiplexing & HTTP Forwarding**: Multiplex multiple internal HTTPS/TLS services and local sites on a single `l4ts` port via TLS SNI without Nginx; optionally pair with Nginx/Caddy when Layer-7 reverse proxying or centralized certificate management is needed.
+1. **HTTPS/TLS Multi-Service Port Multiplexing & HTTP Forwarding**: Multiplex multiple internal HTTPS/TLS services and local sites on a single `L4Tunnel Server` port via TLS SNI; optionally pair with Nginx/Caddy when Layer-7 reverse proxying or centralized certificate management is needed.
 2. **SSH Bastion**: Forward internal SSH port 22, accessible via native SSH `ProxyJump`.
-3. **Remote Desktop & Private Services**: Direct mapping for Windows RDP, database ports, etc.
+3. **Remote Desktop & Private Services**: Direct mapping for Windows RDP, MySQL, Redis, and other native TCP services.
 
 ---
 
 ## Key Features
 
 - **Pure Layer-4 TCP**: Focused on lightweight Layer-4 TCP forwarding without embedding a Layer-7 HTTP proxy engine, reducing parser attack surface and overhead.
-- **Port SNI Multiplexing & Static Forwarding**: Multiplex multiple services on the same port by TLS SNI, with optional static `[forward.*]` rules.
+- **Port SNI Multiplexing & Static Forwarding**: Multiplex multiple services on the same port by TLS SNI, with optional static external forwarding.
 - **Standard TLS & Auth**: Mandatory standard TLS transport supporting custom or auto-generated self-signed certificates, plus optional `token` authentication.
 - **Service Health Check**: Client-side Layer-4 TCP health checks with automatic recovery and deregistration.
 
@@ -27,9 +27,10 @@ Built purely with the Go standard library and zero third-party dependencies, L4T
 
 ## Quick Start
 
-### 1. Server (l4ts)
+### 1. L4Tunnel Server
 
-`l4ts.ini` (see [conf/l4ts.ini](conf/l4ts.ini) for all options):
+Create `l4ts.ini` (see [conf/l4ts.ini](conf/l4ts.ini) for all options):
+
 ```ini
 [common]
 bind_addr = 0.0.0.0
@@ -51,16 +52,18 @@ token = your_secure_token
 ```
 
 Run:
+
 ```bash
 ./l4ts -c ./l4ts.ini
 ```
 
-### 2. Client (`l4tc` / `l4tc-gui`)
+### 2. L4Tunnel Client
 
-`l4tc.ini` (see [conf/l4tc.ini](conf/l4tc.ini) for all options):
+Create `l4tc.ini` (see [conf/l4tc.ini](conf/l4tc.ini) for all options):
+
 ```ini
 [common]
-server_addr = x.x.x.x
+server_addr = l4t.example.com
 server_port = 3007
 # server_sni = l4t.example.com      # Optional: TLS SNI, defaults to server_addr
 token = your_secure_token
@@ -82,45 +85,32 @@ remote_port = 6000
 # health_check = true
 ```
 
-- **Client (CLI)**:
-  ```bash
-  ./l4tc -c ./l4tc.ini
-  ```
-- **Windows System Tray (`l4tc-gui.exe`)**:
-  Place `l4tc-gui.exe` alongside `l4tc.ini` and double-click to run silently in the system tray. Right-click the tray icon to view configured proxies, start/stop the tunnel, or quit.
+- **CLI**: Run `./l4tc -c ./l4tc.ini`.
+- **Windows System Tray**: Place `l4tc-gui.exe` alongside `l4tc.ini` and double-click to run in the background; right-click the tray icon to view proxies, start/stop the tunnel, or quit.
 
 ### 3. Docker Deployment
 
-Separate lightweight images are provided for server and client (published to `ghcr.io` and Docker Hub). The default config directory inside containers is `/etc/l4tunnel/`:
+Container images use `/etc/l4tunnel/` as the default configuration directory:
 
-#### Server (l4ts)
 ```bash
-# Mount host config directory to container /etc/l4tunnel
-docker run -d \
-  --name l4ts \
-  --restart always \
-  --network host \
+# Server
+docker run -d --name l4ts --restart always --network host \
   -v /path/to/conf:/etc/l4tunnel \
   ghcr.io/eoasmxd/l4ts:latest
-```
 
-#### Client (l4tc)
-```bash
-docker run -d \
-  --name l4tc \
-  --restart always \
-  --network host \
+# Client
+docker run -d --name l4tc --restart always --network host \
   -v /path/to/conf:/etc/l4tunnel \
   ghcr.io/eoasmxd/l4tc:latest
 ```
 
 ---
 
-## Best Practices & Integration Guide
+## Best Practices
 
-### 1. Built-in Port SNI Multiplexing
+### 1. Single-Port SNI Multiplexing
 
-**Without Nginx**, a single public port `443` can serve the control channel, multiple internal HTTPS/TLS services, and local sites. Each port supports multiple hostnames and at most one non-SNI fallback, first-come, first-served.
+Share a single port across the control channel, multiple internal HTTPS/TLS services, and local sites. Each port supports multiple hostnames and at most one non-SNI fallback, first-come, first-served. The examples below use port `443`:
 
 1. **Server `l4ts.ini`**: Listen on `443` with `bind_sni`, and optionally forward unmatched traffic to a local site
    ```ini
@@ -160,7 +150,7 @@ docker run -d \
 
 ### 2. SSH Bastion Host
 
-Only one internal machine needs to expose port 22 via `l4tc` to act as a **bastion host**:
+Only one internal machine needs to expose port 22 via `L4Tunnel Client` to act as a **bastion host**:
 
 1. **Client `l4tc.ini`**:
    ```ini
@@ -171,19 +161,16 @@ Only one internal machine needs to expose port 22 via `l4tc` to act as a **basti
    ```
 2. **Local Machine `~/.ssh/config`**:
    ```ssh-config
-   # The external bastion host
    Host bastion
-       HostName x.x.x.x
+       HostName l4t.example.com
        Port 6000
        User root
 
-   # Jump through bastion to any 192.168.1.x machine
    Host 192.168.1.*
        ProxyJump bastion
        User root
    ```
-3. **Usage**:
-   Simply run `ssh root@192.168.1.100`. SSH will automatically and transparently jump through port 6000 without requiring L4Tunnel on every internal server.
+3. **Usage**: Run `ssh root@192.168.1.100` to transparently jump through port `6000`.
 
 ### 3. Using with Nginx (Optional)
 
@@ -194,33 +181,20 @@ Only one internal machine needs to expose port 22 via `l4tc` to act as a **basti
 
 ## Build
 
-Pure Go standard library implementation with zero third-party dependencies. You can build directly with standard `go` toolchain or using `make`:
-
-### 1. Direct Go Build (Recommended, Cross-Platform)
+### 1. Direct Go Build
 
 ```bash
-# Build client
 go build -ldflags "-s -w" -o bin/l4tc ./cmd/l4tc
-
-# Build server
 go build -ldflags "-s -w" -o bin/l4ts ./cmd/l4ts
-
-# Windows windowless system tray client
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -H=windowsgui" -o bin/l4tc-gui.exe ./cmd/l4tc-gui
 ```
-*(On Windows, you can output as `bin/l4tc.exe` and `bin/l4ts.exe`)*
 
 ### 2. Using Makefile
 
 ```bash
-# Local build
-make
-
-# Build Windows system tray client
-make gui
-
-# Cross-compile and package for all platforms
-make release
+make          # Build server and client locally
+make gui      # Build Windows system tray client
+make release  # Cross-compile and package for all platforms
 ```
 
 ---
@@ -230,4 +204,3 @@ make release
 L4Tunnel is licensed under the Apache License, Version 2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for details.
 
 This project is a customized, minimalist Layer-4 refactoring based on [frp](https://github.com/fatedier/frp) by fatedier.
-
